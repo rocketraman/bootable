@@ -1,0 +1,213 @@
+= Commands
+:description: Run a task and exit, such as migrations, a backfill, or a Kubernetes Job, on the services it needs, with its exit code.
+
+A command is a program that runs one task and exits: migrations, a backfill, an admin tool, a Kubernetes `Job`.
+`bootCommand { }` runs one on Bootable: it starts the services the command needs, runs a suspending function, stops the services in order, and exits with the function's exit code.
+So a command's config, logging, and lifecycle work as the application's do, and it can share the application's wiring.
+
+[source,kotlin]
+----
+include::ROOT:example$vanilla/commands/Commands.kt[tag=backfill]
+----
+
+``bootCommand``'s block builds the application, as xref:lifecycle.adoc#boot[`boot`]'s does, and returns a command, from ``Bootable``'s `command`.
+The command's function returns its exit code, here that of this class:
+
+[source,kotlin]
+----
+include::ROOT:example$common/commands/Backfill.kt[tag=backfill]
+----
+
+The function runs once every service has started, on `Dispatchers.Default`, with the services it needs running.
+Wrap blocking calls in it, such as JDBC or file IO, in `withContext(Dispatchers.IO)`.
+It returns an exit code, rather than calling `exitProcess`, so that the services stop first.
+
+[#services]
+== Only the services it needs
+
+A command starts every service of its `Bootable`, as an application does.
+So give it only the ones it needs: an application's own `Bootable` also has its servers, its consumers, and its leader election.
+
+Leaving out the `Serving` phase isn't enough.
+Leader election starts in `Infrastructure`, the health server in `Telemetry`, and a consumer that declares no ordering in `Application`.
+
+There are two ways to wire a subset, shown here for an application with a database, a server, and a consumer.
+
+[#smaller]
+=== A smaller graph
+
+Build a graph for the command from the parts it shares with the server, without the server's own services.
+The command gets every service those parts provide, without listing them.
+
+[tabs,sync-group-id=di]
+======
+Vanilla::
++
+List the services:
++
+[source,kotlin]
+----
+include::ROOT:example$vanilla/commands/Commands.kt[tag=backfill]
+----
+
+Kodein::
++
+Import the shared module in both:
++
+[source,kotlin]
+----
+include::ROOT:example$kodein/commands/Commands.kt[tag=subset]
+----
+
+Koin::
++
+Include the shared modules in both:
++
+[source,kotlin]
+----
+include::ROOT:example$koin/commands/Commands.kt[tag=subset]
+----
+
+Metro::
++
+Name the command's bindings, rather than discovering them: without `additionalScopes = [BootScope::class]`, no `-metro` module joins the graph on its own, such as the leader election the server depends on.
+A container is named in `bindingContainers`, and a bindings interface is a supertype of the graph:
++
+[source,kotlin]
+----
+include::ROOT:example$metro/commands/Commands.kt[tag=subset]
+----
+
+Inara::
++
+Compose a second module of the same parts:
++
+[source,kotlin]
+----
+include::ROOT:example$inara/commands/Commands.kt[tag=subset]
+----
+======
+
+[#pick]
+=== Services of the application's own graph
+
+Or take the services from the application's own graph, and make a `Bootable` of those alone.
+The graph builds its instances lazily, so only these services, and what they use, are built, and config that only the server needs isn't read.
+But nothing checks that the list is complete: a service the command uses, and the list leaves out, never starts.
+This suits a command with few services, such as migrations, whose service migrates as it starts, so the command's function has nothing left to do:
+
+[tabs,sync-group-id=di]
+======
+Vanilla::
++
+[source,kotlin]
+----
+include::ROOT:example$vanilla/commands/Commands.kt[tag=migrate]
+----
+
+Kodein::
++
+[source,kotlin]
+----
+include::ROOT:example$kodein/commands/Commands.kt[tag=pick]
+----
+
+Koin::
++
+[source,kotlin]
+----
+include::ROOT:example$koin/commands/Commands.kt[tag=pick]
+----
+
+Metro::
++
+[source,kotlin]
+----
+include::ROOT:example$metro/commands/Commands.kt[tag=pick]
+----
+
+Inara::
++
+[source,kotlin]
+----
+include::ROOT:example$inara/commands/Commands.kt[tag=pick]
+----
+======
+
+A `Bootable` built this way has the default lifecycle controllers, the default start order, and ties broken by name; pass it the graph's own if the command needs them.
+
+[#exit-codes]
+== Exit codes
+
+[cols="3,2",options="header"]
+|===
+| What happens | Exit code
+
+| The command's function returns
+| the code it returns
+
+| The command's function throws
+| 1
+
+| A signal interrupts the command: `HUP`, `INT`, or `TERM`
+| 128 plus the signal's number: 129, 130, or 143
+
+| A service fails while the command runs
+| 1, or that of the service's xref:lifecycle.adoc#failure[`scopeFailurePolicy`]
+
+| Code calls ``Bootable``'s `stop` before the command has finished
+| the code it gives
+
+| The wiring or a service's start fails, so the command doesn't run
+| -1, which the process reports as 255
+
+| The services don't stop within `maxShutdownTime`
+| 1, whatever the command's own
+|===
+
+An application that runs until it is stopped exits with 0 on a signal, as that is how it normally stops.
+A command that a signal interrupts hasn't finished, so its exit code isn't 0: a Kubernetes `Job` whose pod is evicted, for example, is retried, rather than taken for complete.
+
+The last row means a command that succeeded can exit with 1, and so be run again: make a command that is retried safe to run twice.
+
+[#stopping]
+== Stopping
+
+When the command's function has returned or thrown, the services stop, in the reverse of the start order, so telemetry is exported last, and its last spans and measurements with it.
+The xref:http:health.adoc#drain[drain delay] doesn't apply to a command, since nothing routes to it.
+
+A stop meanwhile, such as by a signal, cancels the command's function, and waits for it before the services stop, so it can clean up with them still running.
+Cancellation is cooperative: a function that blocks, or swallows its `CancellationException`, carries on.
+It has `maxShutdownTime` to finish, 30 seconds by default, after which the services stop without it.
+The services then have `maxShutdownTime` of their own, so a platform's grace period, such as Kubernetes's `terminationGracePeriodSeconds`, must cover both.
+
+[#output]
+== Output and arguments
+
+`bootCommand` leaves standard output and error alone, so a command can print its output, where `boot` redirects them to the log.
+Pass `redirectStandardOutErr = true` to redirect them.
+The log's console output is on standard output too, by default.
+
+Parsing arguments is the application's own, with a library such as https://ajalt.github.io/clikt/[Clikt], whose command calls `bootCommand` from its `run`, or by hand.
+One program can be both the server and its commands:
+
+[source,kotlin]
+----
+include::ROOT:example$vanilla/commands/Main.kt[tag=main]
+----
+
+[#testing]
+== Testing and embedding
+
+``BootableCommand``'s `run` is a suspending function that runs the command, and returns the exit code, without exiting the process:
+
+[source,kotlin]
+----
+val exitCode = backfill().run()
+----
+
+== Reference
+
+* kdoc:boot:com.github.rocketraman.bootable.boot.bootCommand[]: the entry point
+* kdoc:boot:com.github.rocketraman.bootable.boot.BootableCommand[]: a command
+* kdoc:boot:com.github.rocketraman.bootable.boot.Bootable[]: the runtime

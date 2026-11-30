@@ -183,7 +183,8 @@ data class HealthReadyReport(
  *   begins. Then, it runs the [checks] too, and is healthy only if they all are.
  *
  * When shutdown begins, readiness goes down, and then, if the application was running, HealthLifecycleController waits
- * for the [ReadinessConfig.drainDelay] before the services stop, so that load balancers stop routing to it first.
+ * for the [ReadinessConfig.drainDelay] before the services stop, so that load balancers stop routing to it first. An
+ * application that runs a command (see [Bootable.command]) doesn't drain.
  *
  * One with no checks is among the [defaultLifecycleControllers]; replace it with [withHealthLifecycleController] to
  * give it checks, and serve it, e.g. with `KtorHealth` from `boot-server-http-ktor`:
@@ -257,7 +258,8 @@ class HealthLifecycleController(
   override suspend fun appShutdown(serviceContext: ServiceContext, maxShutdownTime: Duration) {
     val wasRunning = state == LifecycleState.Running
     stateFlow.value = LifecycleState.Stopping
-    if (wasRunning && config.drainDelay.isPositive()) {
+    // nothing routes to a command, so there is nothing to drain
+    if (wasRunning && !serviceContext.runsCommand && config.drainDelay.isPositive()) {
       log.info { "==> Not ready; draining for ${config.drainDelay} before stopping the services…" }
       delay(config.drainDelay)
     }

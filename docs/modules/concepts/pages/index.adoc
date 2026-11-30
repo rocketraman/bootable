@@ -12,3 +12,5 @@ An application is a set of services, which lifecycle controllers start and stop.
 How `boot` builds and runs it, its states, what happens when a start fails, and how it shuts down.
 xref:start-order.adoc[Start order]::
 The order the services start in: phases, milestones within a phase, the tiebreaker for the rest, and how an application changes the order.
+xref:commands.adoc[Commands]::
+A program that runs one task and exits, such as migrations or a backfill, on the services it needs.

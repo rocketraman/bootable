@@ -57,6 +57,9 @@ ext:
       dir: docs/snippets/metro/telemetry/src/main/kotlin/snippets
       into: modules/ROOT/examples/metro
   - scan:
+      dir: docs/snippets/metro/commands/src/main/kotlin/snippets
+      into: modules/ROOT/examples/metro
+  - scan:
       dir: docs/snippets/metro/concepts/src/main/kotlin/snippets
       into: modules/ROOT/examples/metro
   - scan:
