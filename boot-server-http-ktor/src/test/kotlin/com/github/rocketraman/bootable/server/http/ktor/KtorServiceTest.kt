@@ -19,9 +19,11 @@ import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 
 val KtorServiceTest by testSuite {
@@ -85,7 +87,9 @@ private fun <TEngine : ApplicationEngine, TConfiguration : ApplicationEngine.Con
     service.start(CoroutineScope(Job() + CoroutineExceptionHandler { _, e -> failure.complete(e) }))
     try {
       assert(get(service.port(), "/die") == "dying")
-      assert(withTimeout(10.seconds) { failure.await() }.message == "died")
+      // the failure comes from a real thread; on the test's virtual clock the timeout would fire at once
+      val died = withContext(Dispatchers.Default) { withTimeout(10.seconds) { failure.await() } }
+      assert(died.message == "died")
     } finally {
       service.shutdown()
     }
