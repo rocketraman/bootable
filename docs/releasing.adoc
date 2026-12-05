@@ -1,8 +1,8 @@
 = Releasing Bootable
 
-Releases are published to Maven Central from a maintainer's machine, not from CI.
-They are signed with the maintainer's YubiKey-held primary key; the GitHub Actions workflow only builds and tests.
-A separate signing subkey is set up for signing in CI (see <<signing>>), but no workflow uses it yet.
+Pushing a `vX.Y.Z` tag publishes that release to Maven Central from GitHub Actions, in the `Release` workflow (`.github/workflows/release.yml`).
+The workflow signs with the CI signing subkey (see <<signing>>).
+A maintainer can still publish from their own machine, signing with the YubiKey-held primary key (see <<local-release>>).
 
 The published version is derived from the release tag — a `vX.Y.Z` tag on the commit being released.
 `build.gradle.kts` only holds `developmentVersion` (a `-SNAPSHOT`), used for every untagged build.
@@ -10,21 +10,39 @@ The published version is derived from the release tag — a `vX.Y.Z` tag on the 
 == Steps
 
 . Tag the commit you want to release, e.g. `git tag v3.0.0`.
-. Publish and release to Maven Central, signing with the local gpg agent:
-+
-[source]
-----
-./gradlew publishToMavenCentral -PsigningRequired=true
-----
-+
-The version is taken from the tag (here `3.0.0`); nothing in `build.gradle.kts` needs editing first.
-`publishToMavenCentral(automaticRelease = true)` is configured, so this uploads to the Central Portal and releases automatically once validation passes.
-Central Portal credentials (`mavenCentralUsername` / `mavenCentralPassword`) are read from `~/.gradle/gradle.properties`.
 . Push the tag: `git push origin v3.0.0`.
+. Approve the `Release` workflow's run: its job runs in the `release` environment, which waits for a maintainer's review.
++
+The job checks that the build's version is the tag's, then runs `./gradlew publishToMavenCentral`.
+`publishToMavenCentral(automaticRelease = true)` is configured, so this uploads to the Central Portal and releases automatically once validation passes.
 . Bump `developmentVersion` in `build.gradle.kts` to the next `-SNAPSHOT` (e.g. `3.0.1-SNAPSHOT`) and commit — the only version commit.
 
 NOTE: This publishes every module, including the per-flavor coordinates (`boot-metro`, `boot-kodein`, `boot-koin`, `boot-inara`, …).
-Confirm they all appear in the Central deployment before releasing.
+Confirm they all appear in the Central deployment.
+
+=== Secrets
+
+The `release` environment holds the job's secrets:
+
+`SIGNING_KEY`, `SIGNING_KEY_PASSPHRASE`:: The CI signing subkey (see <<ci-signing-subkey>>).
+`MAVEN_CENTRAL_USERNAME`, `MAVEN_CENTRAL_PASSWORD`:: A Central Portal user token.
+
+The environment admits only `v*` tags, and the `Release tags` ruleset lets only repository admins create, move, or delete them.
+So only an admin can start a release, and a maintainer must approve it.
+
+[[local-release]]
+=== Releasing from a maintainer's machine
+
+Tag the commit, publish, and push the tag only once the publish succeeds:
+
+[source]
+----
+git tag v3.0.0
+./gradlew publishToMavenCentral -PsigningRequired=true
+----
+
+This signs with the local gpg agent, and reads the Central Portal credentials (`mavenCentralUsername` / `mavenCentralPassword`) from `~/.gradle/gradle.properties`.
+Pushing the tag afterwards also starts the `Release` workflow: reject its run, since the release is already published.
 
 [[signing]]
 == Signing keys
@@ -36,6 +54,7 @@ It can both certify and sign (`[SC]`).
 The primary keeps its signing capability on purpose.
 gpg checks a key's current usage flags when it verifies, so a certify-only primary would make gpg reject every signature the primary has already made ("No public key").
 
+[[ci-signing-subkey]]
 === CI signing subkey
 
 A dedicated ed25519 signing subkey, `2B2E CF97 500A BAB4 E08C  E247 008A FAD1 792E A3BB`, exists so that CI can sign releases.
@@ -51,7 +70,7 @@ It is stored as secrets in the `release` GitHub environment:
 `SIGNING_KEY`:: The ASCII-armored export.
 `SIGNING_KEY_PASSPHRASE`:: Its passphrase.
 
-A CI job should import `SIGNING_KEY` into gpg and sign with gpg.
+The `Release` workflow imports `SIGNING_KEY` into gpg and signs with gpg, naming the subkey with a trailing `!` so gpg doesn't try the stub primary.
 Don't hand it to the Kotlin Toolchain as `KOTLIN_TOOLCHAIN_SIGNING_KEY`.
 Its BouncyCastle signer picks the signing-capable stub primary instead of the subkey and fails (see link:kotlin-toolchain-evaluation.adoc#ci-subkey[the Kotlin Toolchain evaluation]).
 
