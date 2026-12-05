@@ -77,7 +77,10 @@ Its BouncyCastle signer picks the signing-capable stub primary instead of the su
 === Expiry
 
 The primary and its card subkeys expire on 2028-07-08, and the CI subkey on 2028-10-18.
-A subkey stops working when its primary expires, so extend them together a few months ahead, with the card plugged in:
+Expiry isn't revocation: with the card, the primary and its subkeys can be extended at any time, even after they have expired.
+While the primary is expired, though, its subkeys can't sign either, so the `Release` workflow can't publish, and verifiers report the key as expired until they fetch the extended one.
+Signatures made before the expiry still verify once the key is extended.
+So extend them together a few months ahead, with the card plugged in:
 
 [source]
 ----
