@@ -82,6 +82,7 @@ See xref:database:index.adoc[] for the pool.
 == The drain delay
 
 When shutdown begins, readiness goes down, and then, if the application was running, `HealthLifecycleController` waits for `health.readiness.drainDelay` before any service stops.
+An application that runs a xref:concepts:commands.adoc[command] doesn't wait, since nothing routes to it.
 A load balancer takes a few seconds to stop routing to an instance that is going away: Kubernetes, for one, removes a terminating pod from its endpoints asynchronously, and a server that stops before then refuses the requests still routed to it.
 
 [source,hocon]

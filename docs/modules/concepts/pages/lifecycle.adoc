@@ -65,6 +65,8 @@ Both kdoc:boot:com.github.rocketraman.bootable.boot.boot[`boot`] and kdoc:boot:c
 `boot` runs the application on the main thread, in `runBlocking`.
 What it calls, ``Bootable``'s `run`, is a suspending function that returns the exit code rather than exiting, so a test, or a host that embeds an application, can run one in a coroutine, and stop it with ``Bootable``'s `stop`.
 
+A program that runs one task and exits, rather than running until it is stopped, is a xref:commands.adoc[command].
+
 [#services]
 == Services
 
@@ -203,7 +205,7 @@ A stop asked for during the start, such as by a signal, cancels the start, at th
 
 The application stops when it is asked to:
 
-* on `HUP`, `INT`, or `TERM`, by `StopSignalHandlerLifecycleController`, with exit code 0;
+* on `HUP`, `INT`, or `TERM`, by `StopSignalHandlerLifecycleController`, with exit code 0, unless it interrupts a xref:commands.adoc#exit-codes[command];
 * when a service fails while it runs, with exit code 1, unless its xref:#failure[`scopeFailurePolicy`] says otherwise;
 * when code calls ``Bootable``'s `stop`, with the exit code it gives;
 * by a JVM shutdown hook, as a fallback, if the JVM begins to exit while the application runs, which waits for the stop.
@@ -213,6 +215,7 @@ The signal handlers are installed once every service has started; until then, a 
 
 Shutdown is logged as `=> Shutting down`.
 Readiness goes down first, and `HealthLifecycleController` waits for its xref:http:health.adoc#drain[drain delay], if there is one, so load balancers stop routing to the application before its server stops.
+A xref:commands.adoc#stopping[command] doesn't wait.
 Then the services stop, in the reverse of the start plan, each logged as `==> Stopping HelloServer…`, so a server stops before what it uses, and the connection pools close once nothing uses them; see xref:start-order.adoc#shutdown[the shutdown order].
 A service that throws as it stops is logged, and the rest still stop.
 

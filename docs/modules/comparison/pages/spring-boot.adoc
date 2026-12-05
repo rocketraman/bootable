@@ -130,6 +130,9 @@ For a reader who knows Spring Boot, the nearest equivalent of each of its concep
 | `SmartLifecycle` and `ApplicationRunner`
 | `AppService`, whose `start` and `shutdown` Bootable calls; see xref:concepts:lifecycle.adoc#services[services].
 
+| `CommandLineRunner`, to run a task and exit
+| `bootCommand { }`, whose block returns the command to run; see xref:concepts:commands.adoc[].
+
 | `SmartLifecycle` phases and `@DependsOn`
 | xref:concepts:start-order.adoc#phases[Phases] and xref:concepts:start-order.adoc#milestones[milestones].
 

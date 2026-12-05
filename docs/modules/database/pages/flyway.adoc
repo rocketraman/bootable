@@ -7,6 +7,8 @@ It is in the `Initialization` phase, so it runs after the pool has started and v
 It reaches the `DbMilestones.SchemaMigrated` milestone, so services in the same phase that use the schema, such as xref:exposed.adoc#schema-verification[schema verification], start after it.
 A failed migration fails the start.
 
+To migrate and exit, such as in a Kubernetes `Job` before a deployment, run the migrations as a xref:concepts:commands.adoc#pick[command].
+
 == Migrations
 
 The migrations are ordinary Flyway migrations, found in `classpath:db/migration` unless `locations` says otherwise:

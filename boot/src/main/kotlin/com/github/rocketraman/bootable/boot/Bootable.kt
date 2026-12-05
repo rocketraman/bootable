@@ -19,6 +19,7 @@ import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -58,6 +59,7 @@ import org.apache.logging.log4j.kotlin.logger
  * ```
  * Bootable.run()           starts, waits for a stop, stops: on the caller's thread, the main thread under boot
  * └─ application job       SupervisorJob, on Dispatchers.Default: supervises the services, relative to each other
+ *    ├─ command            if there is one (see command), cancelled before the services stop
  *    ├─ service A's job    Job (ScopeFailurePolicy.StopApplication): failure cancels A's other coroutines, and fails A
  *    │  ├─ coroutine
  *    │  └─ coroutine
@@ -122,35 +124,62 @@ class Bootable(
    * [maxShutdownTime]. Cancelling the coroutine that runs it stops the application too, and then rethrows.
    *
    * It neither exits nor halts the process, nor installs a shutdown hook: [boot] does those. A [Bootable] runs once.
+   *
+   * To run a command and then stop, see [command].
    */
   suspend fun run(maxShutdownTime: Duration = 30.seconds): Int =
     run(StartupTimeline(TimeSource.Monotonic.markNow()), maxShutdownTime)
 
   /**
+   * A command that runs on this application: it starts the services, runs [block], and stops the services. Return it
+   * to [bootCommand], which runs it and exits the process with the exit code [block] returns, or run it with
+   * [BootableCommand.run].
+   *
+   * The application starts all its services, so give it only the ones the command needs:
+   *
+   * ```
+   * Bootable(setOf(database)).command {
+   *   backfill(database.dataSource)
+   *   0
+   * }
+   * ```
+   *
+   * [block] runs once every service has started, on `Dispatchers.Default`. Wrap blocking calls, such as JDBC or file
+   * IO, in `withContext(Dispatchers.IO)`. A stop cancels it, and waits for it, before the services stop.
+   */
+  fun command(block: suspend () -> Int): BootableCommand = BootableCommand(this, block)
+
+  /**
    * [run], with [boot], the timeline so far: with the [boot] function, its first stages; this adds the planning and
    * initialization. [halt] is what the shutdown watchdog does last: [boot] halts the process, while anything else that
-   * runs an application, such as a test, mustn't, so the default only logs.
+   * runs an application, such as a test, mustn't, so the default only logs. If there is a [command], the application
+   * stops once it has run.
    */
   internal suspend fun run(
     boot: StartupTimeline,
     maxShutdownTime: Duration,
     halt: ((exitCode: Int) -> Unit)? = null,
     haltGrace: Duration = HALT_GRACE,
+    command: (suspend () -> Int)? = null,
   ): Int {
     check(ran.compareAndSet(false, true)) { "A Bootable runs once" }
     this.haltGrace = haltGrace
     shutdownWatchdog.onExpiry = { expired(halt) }
     try {
-      return runApplication(boot, maxShutdownTime)
+      return runApplication(boot, maxShutdownTime, command)
     } finally {
       finished.complete(Unit)
     }
   }
 
-  private suspend fun runApplication(boot: StartupTimeline, maxShutdownTime: Duration): Int {
+  private suspend fun runApplication(
+    boot: StartupTimeline,
+    maxShutdownTime: Duration,
+    command: (suspend () -> Int)?,
+  ): Int {
     this.maxShutdownTime = maxShutdownTime
     val startupMark = boot.start
-    appPlan()
+    appPlan(runsCommand = command != null)
     val planned = boot.then(StartupTimeline.PLAN_START)
 
     log.info("=> Initializing (${startupMark.elapsedNow()})…")
@@ -171,6 +200,7 @@ class Bootable(
       if (appStart(timeline, maxShutdownTime)) {
         log.info("=> Running (${startupMark.elapsedNow()})")
         runningMark = TimeSource.Monotonic.markNow()
+        command?.let { runCommand(it, maxShutdownTime) }
         stopRequested.await()
       }
     } catch (e: CancellationException) {
@@ -214,6 +244,43 @@ class Bootable(
     }
   }
 
+  /**
+   * Runs [command], and asks for a stop with its exit code, or with 1 if it fails. A stop meanwhile, or the cancellation
+   * of the caller, cancels it, and waits up to [maxShutdownTime] for it. The command runs off the lifecycle's thread, so
+   * one that blocks doesn't hold up a stop.
+   */
+  private suspend fun runCommand(command: suspend () -> Int, maxShutdownTime: Duration) {
+    if (stopRequested.isCompleted) return
+    log.info { "=> Running the command…" }
+    val running = CoroutineScope(applicationScope.coroutineContext + CoroutineName("command")).async { command() }
+    try {
+      select {
+        running.onJoin { finishCommand(running) }
+        stopRequested.onAwait { log.info { "==> Cancelling the command…" } }
+      }
+    } finally {
+      if (!running.isCompleted) withContext(NonCancellable) {
+        running.cancel()
+        withTimeoutOrNull(maxShutdownTime) { running.join() } ?: log.error {
+          "The command didn't stop within $maxShutdownTime of its cancellation: stopping the services.\n${diagnostics()}"
+        }
+      }
+    }
+  }
+
+  /** Asks for a stop with the exit code of [completed], the command, or with 1 if it failed. */
+  @Suppress("TooGenericExceptionCaught")
+  private suspend fun finishCommand(completed: Deferred<Int>) {
+    val exitCode = try {
+      completed.await()
+    } catch (e: Throwable) {
+      // the command's own failure, a timeout of its own included, rather than the caller's cancellation
+      log.error(e) { "==> Command failed… stopping the application." }
+      1
+    }
+    stop(exitCode)
+  }
+
   /** Stops the application, and returns whether every service that started has stopped. */
   private suspend fun appStop(startupMark: TimeMark, maxShutdownTime: Duration): Boolean {
     log.info("=> Shutting down (${startupMark.elapsedNow()})")
@@ -240,14 +307,16 @@ class Bootable(
     return notStopped.isEmpty()
   }
 
-  private fun appPlan() {
+  private fun appPlan(runsCommand: Boolean) {
     val plan = phasedStartPlan(appServices, startOrder, tiebreaker)
     val shuffled =
       (tiebreaker as? StartOrder.Tiebreaker.Shuffled)?.let { " (ties shuffled, seed ${it.seed})" }.orEmpty()
     log.info { "Start plan$shuffled: ${plan.describe()}" }
     val startPlan = plan.flatMap { it.services }
     states.value = startPlan.associateWith { ServiceState.Pending }
-    serviceContext = ServiceContext(appServices, startPlan, ::serviceStart, ::serviceShutdown, states.asStateFlow())
+    serviceContext = ServiceContext(
+      appServices, startPlan, ::serviceStart, ::serviceShutdown, states.asStateFlow(), runsCommand,
+    )
   }
 
   private fun appInit() {
@@ -505,23 +574,70 @@ fun boot(
   maxShutdownTime: Duration = 30.seconds,
   loggingType: LoggingType? = null,
   bootable: () -> Bootable,
+): Unit = bootProcess(maxShutdownTime, { loggingInit(loggingType = loggingType) }) { bootable() to null }
+
+/**
+ * [boot], for a command: a program that starts the services it needs, runs one task, stops the services in order, and
+ * exits the process with the task's exit code, such as a migration, a backfill, an admin tool, or a Kubernetes Job.
+ *
+ * The lambda runs after logging is initialized, and returns the command, from [Bootable.command]:
+ *
+ * ```
+ * fun main() = bootCommand {
+ *   val config = hopliteConfigBinder()
+ *   val database = JdbcDataSourceService(config.config<SqliteConfig>("db.jdbc"), HikariConnectionPoolFactory())
+ *   Bootable(setOf(database)).command {
+ *     backfill(database.dataSource)
+ *     0
+ *   }
+ * }
+ * ```
+ *
+ * The exit code is that of [BootableCommand.run], or `-1` if the lambda fails. A signal interrupts the command, with
+ * exit code 128 plus the signal's number.
+ *
+ * @param maxShutdownTime how long the command has to finish once it is cancelled, and then how long the services have
+ *   to stop.
+ * @param redirectStandardOutErr whether to redirect standard output and error to the log, as [boot] does. By default
+ *   it doesn't, so a command can print its output.
+ */
+fun bootCommand(
+  maxShutdownTime: Duration = 30.seconds,
+  loggingType: LoggingType? = null,
+  redirectStandardOutErr: Boolean = false,
+  command: () -> BootableCommand,
+): Unit = bootProcess(
+  maxShutdownTime,
+  { loggingInit(redirectStandardOutErr = redirectStandardOutErr, loggingType = loggingType) },
+) { command().let { it.bootable to it.block } }
+
+/** Builds an application, and the command to run on it, if any, runs it, and exits the process with its exit code. */
+private fun bootProcess(
+  maxShutdownTime: Duration,
+  initLogging: () -> Unit,
+  create: () -> Pair<Bootable, (suspend () -> Int)?>,
 ) {
   val booting = StartupTimeline(TimeSource.Monotonic.markNow())
 
-  loggingInit(loggingType = loggingType)
+  initLogging()
   val log = logger("Bootable")
 
   val exitCode = try {
     log.info("=> Creating application")
-    val application = bootable()
+    val (application, command) = create()
     // shouldn't need this if a signal handler is installed, but install this shutdown hook as a fallback
+    // a command has as long to finish as the services do to stop
+    val maxStopTime = if (command == null) maxShutdownTime else maxShutdownTime * 2
     val shutdownHook = Thread {
       application.stop()
-      application.awaitFinished(maxShutdownTime + Bootable.HALT_GRACE)
+      application.awaitFinished(maxStopTime + Bootable.HALT_GRACE)
     }
     Runtime.getRuntime().addShutdownHook(shutdownHook)
     val exitCode = runBlocking {
-      application.run(booting.then(StartupTimeline.INITIALIZE_JVM_CLASSES), maxShutdownTime, Runtime.getRuntime()::halt)
+      application.run(
+        booting.then(StartupTimeline.INITIALIZE_JVM_CLASSES), maxShutdownTime, Runtime.getRuntime()::halt,
+        command = command,
+      )
     }
     // we're exiting the process now, no need for the shutdown hook, unless the JVM is already shutting down
     try {

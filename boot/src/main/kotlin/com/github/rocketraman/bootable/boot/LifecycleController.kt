@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.StateFlow
  *   [LifecycleController.serviceStartVote]).
  * @property serviceShutdown stops a service, unless it was never started.
  * @property states each service's [ServiceState], in the order of the [startPlan].
+ * @property runsCommand whether the application runs a command and then stops (see [Bootable.command]), rather than
+ *   running until it is asked to stop.
  */
 data class ServiceContext(
   val appServices: Set<AppService>,
@@ -21,6 +23,7 @@ data class ServiceContext(
   val serviceStart: suspend (appService: AppService) -> Unit,
   val serviceShutdown: suspend (appService: AppService) -> Unit,
   val states: StateFlow<Map<AppService, ServiceState>> = MutableStateFlow(emptyMap()),
+  val runsCommand: Boolean = false,
 )
 
 enum class ServiceStartVote {

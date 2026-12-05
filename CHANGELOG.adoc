@@ -45,6 +45,17 @@ See link:docs/coroutine-lifecycle.adoc[A coroutine lifecycle].
 * Replace `die()` with a throw in the scope, or `scope.launch { throw e }` from outside it.
 * Write `boot(maxShutdownTime = 30.seconds)` for `boot(maxShutdownTime = 30)`.
 
+=== Commands
+
+See Commands in the https://rocketraman.github.io/bootable/[documentation].
+
+* `bootCommand` runs a one-shot command: it starts the services, runs a suspending function, stops them, and exits with its exit code.
+* `Bootable.command` makes the command; `BootableCommand.run()` runs it and returns the exit code.
+* A command that fails exits with 1; one a signal interrupts, with 128 plus the signal's number.
+* A stop cancels the command, and waits for it, before the services stop.
+* A command skips the drain delay, and by default doesn't redirect standard output and error.
+* `ServiceContext.runsCommand` tells lifecycle controllers the application runs a command.
+
 === Service start order: phases and milestones
 
 See link:docs/service-ordering.adoc[Service ordering].
