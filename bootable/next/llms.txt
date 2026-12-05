@@ -64,4 +64,5 @@ Each install snippet lists the dependencies for each wiring style, and, where a 
 
 - [API reference](https://rocketraman.github.io/bootable/bootable/next/api/index.html): every module's API, from its KDoc, as HTML
 - [All of these pages in one file](https://rocketraman.github.io/bootable/bootable/next/llms-full.txt)
+- [Bootable 3.1](https://rocketraman.github.io/bootable/bootable/3.1/llms.txt): the docs of another version
 - [Changelog](https://github.com/rocketraman/bootable/blob/master/CHANGELOG.adoc): each release's changes
