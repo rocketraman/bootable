@@ -1,6 +1,6 @@
 [tools]
 java = "temurin-25"
-dagger = "0.21.11"
+dagger = "0.21.12"
 # the documentation site: Node for its Antora build, and Python to serve it locally
 node = "22"
 python = "3.15"
